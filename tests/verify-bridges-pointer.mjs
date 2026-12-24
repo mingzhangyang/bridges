@@ -38,6 +38,8 @@ function pointerHarness(t, ambiguous = false, { replaceRun = false, cancelOnSubm
     querySelector: () => ({ getScreenCTM: () => ({ inverse() {} }) }),
     setPointerCapture() {},
     releasePointerCapture() {},
+    hasPointerCapture: () => true,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 600, bottom: 500 }),
   };
   const cancel = attachPointer(
     stage,

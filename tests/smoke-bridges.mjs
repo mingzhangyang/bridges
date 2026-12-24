@@ -865,6 +865,165 @@ try {
     },
   );
   await mobile.context.close();
+  const guided = await pageFor({ mobile: true, unlocked: true });
+  await scenario(
+    'Phone guidance, refusals, hints and the way on all stay in view above the toolbar buttons',
+    async () => {
+      // Really on screen: inside the viewport and not underneath anything else.
+      const inView = (page, selector) =>
+        page.evaluate((selector) => {
+          const el = document.querySelector(selector),
+            r = el.getBoundingClientRect();
+          return (
+            r.height > 0 &&
+            r.top >= 0 &&
+            r.bottom <= innerHeight &&
+            [r.top + 2, r.bottom - 2].every((y) => {
+              const hit = document.elementFromPoint(r.left + r.width / 2, y);
+              return el === hit || el.contains(hit) || hit?.contains(el);
+            })
+          );
+        }, selector);
+      // A saved language outranks the address, so each language plays in its own session.
+      for (const lang of ['zh', 'en']) {
+        const { page, context } = await pageFor({ mobile: true });
+        for (const [width, height] of [
+          [390, 844],
+          [375, 667],
+          [320, 740],
+        ]) {
+          const where = `${width}×${height} ${lang}`;
+          await page.setViewportSize({ width, height });
+          await page.goto(`${base}/?lang=${lang}#SB01`);
+          await page.locator('#restart-button').click();
+          await page.evaluate(() => scrollTo(0, 0));
+          assert.ok(await inView(page, '#message'), `${where}: guidance`);
+          // The last island name is the first thing a taller toolbar would cover.
+          const covered = await page.evaluate(() => {
+            const top = document.querySelector('.toolbar').getBoundingClientRect().top;
+            return [...document.querySelectorAll('#stage .land-name')]
+              .filter((el) => el.getBoundingClientRect().bottom > top)
+              .map((el) => el.textContent);
+          });
+          assert.deepEqual(covered, [], `${where}: the toolbar covers an island name`);
+          await keyBridge(page, 'b2');
+          assert.match(await page.locator('#message').textContent(), /一端|one end/);
+          assert.ok(await inView(page, '#message'), `${where}: refusal`);
+          await page.locator('#hint-button').click();
+          assert.ok(await inView(page, '.hint-card'), `${where}: hint`);
+          assert.equal(await page.locator('#message').isVisible(), false);
+          // An answer to the latest tap still shows beside an open hint.
+          await keyBridge(page, 'b2');
+          assert.ok(await inView(page, '#message'), `${where}: refusal beside a hint`);
+          for (const id of ['b1', 'b2', 'b3']) await keyBridge(page, id);
+          assert.ok(await inView(page, '#next-level'), `${where}: next harbour`);
+        }
+        // Rotating to a wide layout hands the guidance back to the journal, and returns it.
+        await page.setViewportSize({ width: 844, height: 390 });
+        await page.locator('.journal #message').waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('.toolbar #message').waitFor();
+        assert.equal(
+          await page.locator('html').getAttribute('lang'),
+          lang === 'zh' ? 'zh-CN' : lang,
+        );
+        await context.close();
+      }
+    },
+  );
+  await scenario('A dead end says so in view and points at undo', async () => {
+    const page = guided.page;
+    await page.goto(`${base}/?lang=en#SB08`);
+    await page.locator('#restart-button').click();
+    const level = getLevel('SB08');
+    let node = level.nodes.at(-1).id;
+    await page.locator(`[data-node="${node}"]`).focus();
+    await page.keyboard.press('Enter');
+    // Walk into whatever is open until nothing is; a completed run would fail below.
+    const used = [];
+    for (;;) {
+      const next = level.edges.find((e) => !used.includes(e.id) && [e.u, e.v].includes(node));
+      if (!next) break;
+      await keyBridge(page, next.id);
+      used.push(next.id);
+      node = next.u === node ? next.v : next.u;
+    }
+    assert.ok(used.length < level.edges.length);
+    assert.match(await page.locator('#message').textContent(), /No bridges left here/);
+    assert.match(await page.locator('#undo-button').getAttribute('class'), /suggested/);
+  });
+  await guided.context.close();
+  const lively = await pageFor({ unlocked: true, normalMotion: true });
+  await scenario(
+    'A crossing lights the bridge behind the messenger and leaves idle loops turning',
+    async () => {
+      const page = lively.page;
+      await page.goto(`${base}/?lang=en#SB12`);
+      await page.locator('#restart-button').click();
+      const route = eulerRoute(getLevel('SB12'), 'A', 'A').edges;
+      const walk = await page.evaluate(async (id) => {
+        const sails = () =>
+          document.querySelector('#stage .sails').getAnimations()[0]?.currentTime ?? null;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const start = document.querySelector('#stage .traveler').getAttribute('transform'),
+          before = sails();
+        document
+          .querySelector(`[data-bridge="${id}"]`)
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        const traveler = document.querySelector('#stage .traveler'),
+          lit = document.querySelector(`[data-bridge="${id}"] .bridge-deck.lit`),
+          first = traveler.getAttribute('transform'),
+          unlit = lit.getAttribute('stroke-dasharray');
+        while (lit.hasAttribute('stroke-dasharray')) await new Promise(requestAnimationFrame);
+        return { start, first, unlit, before, after: sails() };
+      }, route[0]);
+      assert.equal(walk.first, walk.start, 'the messenger sets off from its own island');
+      assert.ok(walk.after > walk.before, `sails restarted: ${walk.before} → ${walk.after}`);
+      // The wait above ends only once the bridge rests fully lit; frame by frame, the light is
+      // covered by the motion unit tests, where a busy machine cannot drop frames.
+      assert.ok(['0 1', '0 1 0 1'].includes(walk.unlit), `starts unlit: ${walk.unlit}`);
+    },
+  );
+  await scenario('Ctrl+Z undoes a step, but never behind an open dialog', async () => {
+    const page = lively.page,
+      progress = () => page.locator('#progress-number').textContent();
+    assert.equal(await progress(), '1 / 11');
+    await page.locator('#settings-button').click();
+    await page.keyboard.press('Control+z');
+    assert.equal(await progress(), '1 / 11');
+    await page.locator('#dialog-close').click();
+    await page.keyboard.press('Control+z');
+    assert.equal(await progress(), '0 / 11');
+  });
+  await scenario('The atlas opens at the harbour being played', async () => {
+    const page = lively.page;
+    await page.goto(`${base}/?lang=en#SB32`);
+    await page.locator('#map-button').click();
+    const card = page.locator('.level-card[aria-current]');
+    assert.equal(await card.getAttribute('data-action'), 'level:SB32');
+    assert.ok(
+      await card.evaluate((el) => {
+        const r = el.getBoundingClientRect(),
+          box = document.querySelector('#dialog').getBoundingClientRect();
+        return r.top >= box.top && r.bottom <= box.bottom;
+      }),
+    );
+    await page.locator('#dialog-close').click();
+  });
+  await scenario('A blueprint marks every choice, plan and protected bridge', async () => {
+    const page = lively.page,
+      marks = (kind) => page.locator(`#stage .work-mark.${kind}`).count();
+    await page.goto(`${base}/?lang=en#EC03`);
+    const level = getLevel('EC03'),
+      adds = level.candidateEdits.filter((e) => e.kind === 'add');
+    assert.equal(await marks('canAdd'), adds.length);
+    await page.locator(`[data-edit="${adds[0].id}"]`).click();
+    assert.equal(await marks('canAdd'), adds.length - 1);
+    assert.equal(await marks('plannedAdd'), 1);
+    await page.goto(`${base}/?lang=en#SB32`);
+    assert.equal(await marks('protected'), getLevel('SB32').protectedEdges.length);
+  });
+  await lively.context.close();
   const failure = await pageFor({ storageFails: true });
   await failure.page.goto(base);
   await scenario('Persistence failure is visible while play remains usable', async () => {

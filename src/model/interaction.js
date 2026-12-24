@@ -1,4 +1,5 @@
 import { otherEnd } from './graph.js';
+import { targetEnd } from './rules.js';
 // The single answer to "what can the player act on right now?". Rendering (roles, focus,
 // styling, accessible names), pointer, keyboard and command handlers all read it, so an
 // element is never presented as actionable when its handler would do nothing.
@@ -50,4 +51,11 @@ export function nodeAction(level, run, nodeId) {
   if (run.phase === 'discovery') return 'toggle';
   if (walkPhase(run) && !run.walkedEdgeIds.length && !level.fixedStart) return 'start';
   return null;
+}
+// The island this walk has to end on, while it still lies ahead of the messenger. The map
+// flags it: "return to your start" is hard to plan for once the messenger has left it.
+export function goalNode(level, run) {
+  if (!walkPhase(run) && run.phase !== 'planning') return null;
+  const goal = targetEnd(level, run);
+  return goal && goal !== run.currentNode ? goal : null;
 }

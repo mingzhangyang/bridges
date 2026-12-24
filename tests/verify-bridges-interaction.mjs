@@ -8,6 +8,7 @@ import {
   actionableBridges,
   bridgeAction,
   bridgeState,
+  goalNode,
   nodeAction,
   visibleEdges,
 } from '../src/model/interaction.js';
@@ -158,4 +159,18 @@ test('arrow navigation starts from either end when focus is off the actionable l
   assert.equal(nextBridge(ids, 'z', false), 'x');
   assert.equal(nextBridge(ids, 'y', true), 'x');
   assert.equal(nextBridge([], 'x', true), null);
+});
+test('The map flags the island a walk must end on only while it lies ahead', () => {
+  const back = allLevels.find((l) => l.kind === 'walk' && l.objective === 'return' && l.fixedStart),
+    run = newRun(back);
+  // Standing on the start there is nowhere to point yet.
+  assert.equal(goalNode(back, run), null);
+  const away = move(back, run, back.edges.find((e) => [e.u, e.v].includes(back.fixedStart)).id).run;
+  assert.equal(goalNode(back, away), back.fixedStart);
+  assert.match(nodeLabel(back, away, back.fixedStart, 'en'), /, finish here$/);
+  const ends = allLevels.find((l) => l.fixedEnd && l.fixedStart);
+  assert.equal(goalNode(ends, newRun(ends)), ends.fixedEnd);
+  const open = allLevels[0];
+  assert.equal(goalNode(open, newRun(open)), null);
+  assert.equal(goalNode(back, { ...away, phase: 'complete' }), null);
 });
