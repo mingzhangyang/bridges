@@ -1,10 +1,17 @@
 import { degrees, remainingGraph } from '../model/graph.js';
-import { bridgeAction, candidateFor, nodeAction, visibleEdges } from '../model/interaction.js';
+import {
+  bridgeAction,
+  bridgeState,
+  candidateFor,
+  goalNode,
+  nodeAction,
+  visibleEdges,
+} from '../model/interaction.js';
 import { bridgeLabel, nodeLabel } from './labels.js';
 import { escape as esc } from './escape.js';
 import { SHORE } from './geometry.js';
 import { bridgeSurface } from './materials.js';
-import { islandProps, islandSeed, propSpots, shorePath } from './scenery.js';
+import { islandProps, islandReflection, islandSeed, propSpots, shorePath } from './scenery.js';
 const waters = [
   ['#d4e7e7', '#86b5c2'],
   ['#dae6d8', '#83b3b2'],
@@ -64,13 +71,14 @@ function rectDistance(p, r) {
 // Put each island's name on the side of its quay that no bridge, island or other name uses.
 // The portrait map is drawn about half size on a phone, so its names are set larger.
 export const nameSize = (geo) => (geo.w === 720 ? 28 : 20);
-// An island's landmark depends only on its level and layout; place it once.
+// Where an island's landmark stands depends only on its level and layout, and names, frames
+// and reflections all ask: search for the spot once.
 const placedProps = new WeakMap();
-function scenery(level, geo, nodeId, draw) {
+function landmarkSpots(level, geo, nodeId, i) {
   const known = placedProps.get(level) ?? new Map(),
     key = `${geo.w}|${nodeId}`;
   placedProps.set(level, known);
-  if (!known.has(key)) known.set(key, draw());
+  if (!known.has(key)) known.set(key, propSpots(nodeId, i, geo));
   return known.get(key);
 }
 // Placement depends only on the level, the layout, the language and the count badges, and it
@@ -93,7 +101,7 @@ function placeNamesFresh(level, geo, lang, counts) {
     boxes = [
       ...level.nodes.flatMap((n, i) => {
         const { x, y } = geo.nodes[n.id];
-        return propSpots(n.id, i, geo).map(({ box }) => ({
+        return landmarkSpots(level, geo, n.id, i).map(({ box }) => ({
           x0: x + box.x0 - 4,
           x1: x + box.x1 + 4,
           y0: y + box.y0 - 4,
@@ -140,22 +148,32 @@ function bestSpot(level, geo, node, lang, size, boxes, samples) {
         y = o.y + dy + size * 0.32 - lead / 2,
         x0 = anchor === 'start' ? x : anchor === 'end' ? x - width : x - width / 2,
         box = { x0, x1: x0 + width, y0: y - size * 0.93, y1: y + lead + size * 0.29 };
-      // Only bridge points near the box can lower its (capped) clearance.
-      let clear = 24;
-      for (const p of samples)
-        if (p.x > box.x0 - 36 && p.x < box.x1 + 36 && p.y > box.y0 - 36 && p.y < box.y1 + 36)
-          clear = Math.min(clear, rectDistance(p, box) - 12);
-      if (box.x0 < 6 || box.x1 > geo.w - 6 || box.y0 < 6 || box.y1 > geo.h - 6) clear -= 100;
+      // This is the costliest search in a scene: 144 spots against every bridge point. The
+      // cheap penalties come first, and a spot is dropped as soon as it cannot beat the best.
+      const handicap = (cost + i * 3) * 2.5;
+      let penalty = 0;
+      if (box.x0 < 6 || box.x1 > geo.w - 6 || box.y0 < 6 || box.y1 > geo.h - 6) penalty += 100;
       for (const other of level.nodes) {
         if (other.id === node.id) continue;
         const q = geo.nodes[other.id],
           cx = Math.max(box.x0, Math.min(q.x, box.x1)),
           cy = Math.max(box.y0, Math.min(q.y, box.y1));
-        if (((cx - q.x) / 80) ** 2 + ((cy - q.y) / 58) ** 2 < 1) clear -= 50;
+        if (((cx - q.x) / 80) ** 2 + ((cy - q.y) / 58) ** 2 < 1) penalty += 50;
       }
       if (boxes.some((b) => b.x0 < box.x1 && box.x0 < b.x1 && b.y0 < box.y1 && box.y0 < b.y1))
-        clear -= 50;
-      const score = clear - (cost + i * 3) * 2.5;
+        penalty += 50;
+      // The clearance below which this spot surely loses; a near tie is left to the comparison.
+      const enough = best ? best.score + penalty + handicap - 1e-6 : -Infinity;
+      let room = 24;
+      // Only bridge points near the box can lower its (capped) clearance.
+      for (const p of samples) {
+        if (room <= enough) break;
+        if (p.x > box.x0 - 36 && p.x < box.x1 + 36 && p.y > box.y0 - 36 && p.y < box.y1 + 36)
+          room = Math.min(room, rectDistance(p, box) - 12);
+      }
+      if (room <= enough) continue;
+      const clear = room - penalty,
+        score = clear - handicap;
       if (!best || score > best.score)
         best = { score, clear, x, y, anchor, box, lines, size, lead: size * 1.15 };
     }
@@ -181,7 +199,7 @@ function harbourBounds(level, geo) {
   for (const [i, node] of level.nodes.entries()) {
     const { x, y } = geo.nodes[node.id];
     boxes.push({ x0: x - 86, x1: x + 86, y0: y - 82, y1: y + 68 });
-    for (const { box } of propSpots(node.id, i, geo))
+    for (const { box } of landmarkSpots(level, geo, node.id, i))
       boxes.push({ x0: x + box.x0, x1: x + box.x1, y0: y + box.y0, y1: y + box.y1 });
   }
   for (const curve of Object.values(geo.curves))
@@ -221,18 +239,23 @@ export function ferryBerth(level, geo) {
         y0: y + FERRY_BOX.y0,
         y1: y + FERRY_BOX.y1,
       };
-      // Islands keep their terrain, landmarks and count badges; decks keep a margin of water.
-      let clear = Infinity;
-      for (const o of islands) clear = Math.min(clear, rectDistance(o, box) - 95);
-      for (const p of samples) clear = Math.min(clear, rectDistance(p, box) - 12);
-      for (const name of names) clear = Math.min(clear, boxGap(name, box) - 6);
       const near = Math.min(...islands.map((o) => Math.hypot(x - o.x, y - o.y))),
         outside =
           Math.max(0, harbour.x0 - (x - FERRY_WAKE)) +
           Math.max(0, x + FERRY_WAKE - harbour.x1) +
           Math.max(0, harbour.y0 - box.y0) +
           Math.max(0, box.y1 - harbour.y1),
-        score = Math.min(clear, 24) - near * 0.04 + (y / geo.h) * 4 - outside * 0.15;
+        rate = (clear) => Math.min(clear, 24) - near * 0.04 + (y / geo.h) * 4 - outside * 0.15;
+      // Thousands of berths against every bridge point: drop one once it surely loses.
+      const loses = (clear) => best && rate(clear) < best.score - 1e-6;
+      if (loses(24)) continue;
+      // Islands keep their terrain, landmarks and count badges; decks keep a margin of water.
+      let clear = Infinity;
+      for (const o of islands) clear = Math.min(clear, rectDistance(o, box) - 95);
+      for (const name of names) clear = Math.min(clear, boxGap(name, box) - 6);
+      if (loses(clear)) continue;
+      for (const p of samples) clear = Math.min(clear, rectDistance(p, box) - 12);
+      const score = rate(clear);
       if (!best || score > best.score) best = { x, y, score };
     }
   known.set(geo.w, { x: best.x, y: best.y });
@@ -355,6 +378,49 @@ function abutments(curve) {
     })
     .join('');
 }
+// Blueprint marks: what each bridge can become, readable without colour. A bridge outside the
+// works carries none.
+const MARKS = {
+  canAdd: '<path d="M-6 0H6M0 -6V6"/>',
+  plannedAdd: '<path d="M-6 0L-2 4.5L6 -4.5"/>',
+  canRemove: '<path d="M-6 0H6"/>',
+  plannedRemove: '<path d="M-4.5 -4.5L4.5 4.5M4.5 -4.5L-4.5 4.5"/>',
+  protected:
+    '<rect class="solid" x="-5" y="-1" width="10" height="7" rx="1.5"/><path d="M-3 -1V-3.5a3 3 0 0 1 6 0V-1"/>',
+};
+// Each mark sits on its own bridge, as near the middle as keeps it off the other decks and
+// marks, so two bridges that cross at their middles stay two separate choices.
+export function markSpots(geo, edges, size = 1) {
+  const placed = {},
+    decks = edges.map((edge) => {
+      const curve = geo.curves[edge.id],
+        [from, to] = curve.ends;
+      return {
+        id: edge.id,
+        points: curve.samples.filter((_, k) => k / 64 >= from.t && k / 64 <= to.t),
+      };
+    });
+  for (const edge of edges) {
+    const curve = geo.curves[edge.id],
+      [from, to] = curve.ends;
+    let best = null;
+    for (const k of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]) {
+      const p = curve.point(from.t + (to.t - from.t) * k),
+        gap = (list) => Math.min(Infinity, ...list.map((q) => Math.hypot(p.x - q.x, p.y - q.y))),
+        clear = Math.min(
+          gap(decks.filter((d) => d.id !== edge.id).flatMap((d) => d.points)) - 22 * size,
+          gap(Object.values(placed)) - 30 * size,
+        );
+      if (!best || clear > best.clear) best = { ...p, clear };
+      if (clear >= 0) break;
+    }
+    placed[edge.id] = { x: best.x, y: best.y };
+  }
+  return placed;
+}
+// A pennant on the square of the island the walk must end on. It stands inside the space every
+// island already keeps free for the messenger, so it can never touch a landmark or a name.
+const GOAL_FLAG = `<path class="flag-pole" d="M-9 -12V-47"/><path class="flag-cloth" d="M-9 -47L15 -40L-9 -33Z"/><circle class="flag-tip" cx="-9" cy="-47" r="2"/>`;
 export function citySVG(
   level,
   graph,
@@ -380,7 +446,11 @@ export function citySVG(
     visible = visibleEdges(level, graph, run),
     built = run.draftEdits,
     names = placeNames(level, geo, lang, counts),
-    portrait = geo.w === 720;
+    portrait = geo.w === 720,
+    goal = goalNode(level, run),
+    // The portrait map is drawn about half size on a phone, so its marks are set larger.
+    markSize = portrait ? 1.45 : 1.1,
+    marks = planning ? markSpots(geo, visible, markSize) : {};
   // Only elements whose handler can act in this phase are buttons in the tab order. The rest
   // stay announced: bridges as disabled buttons so their state is heard, islands as labels.
   let terrain = '',
@@ -395,9 +465,16 @@ export function citySVG(
     const { x, y } = geo.nodes[node.id];
     const selected = run.discoveryNodes?.includes(node.id),
       current = node.id === run.currentNode,
-      landmark = scenery(level, geo, node.id, () => islandProps(node.id, i, geo, palette));
+      spots = landmarkSpots(level, geo, node.id, i),
+      landmark = islandProps(node.id, spots, palette);
     if (run.phase === 'complete')
-      reflections += `<g transform="translate(${x},${y + 68}) scale(1,-.3)">${landmark}</g>`;
+      reflections += islandReflection(
+        node.id,
+        spots,
+        geo,
+        palette,
+        Object.values(names).map((n) => n.box),
+      );
     const seed = islandSeed(node.id),
       top = shorePath(x, y, 72, 47, seed),
       shadow = (dx, dy, rx, ry, k) =>
@@ -416,7 +493,7 @@ export function citySVG(
         : action
           ? ` role="button" tabindex="0"${action === 'toggle' ? ` aria-pressed="${Boolean(selected)}"` : ''} aria-label="${esc(label)}"`
           : ` role="img" aria-label="${esc(label)}"`;
-    labels += `<g class="node ${current ? 'current' : ''} ${selected ? 'selected' : ''} ${action ? 'actionable' : ''} ${action === 'start' && !run.currentNode ? 'startable' : ''}"${interactive ? ` data-node="${node.id}"` : ''}${a11y}><circle class="node-dot" cx="${x}" cy="${y}" r="22"/><circle class="node-hit" cx="${x}" cy="${y}" r="43" fill="transparent"/><text x="${x}" y="${y + (portrait ? 7 : 6)}" text-anchor="middle" class="node-letter">${node.id}</text><text x="${name.x}" y="${name.y}" text-anchor="${name.anchor}" class="land-name"${name.size === nameSize(geo) ? '' : ` style="font-size:${name.size.toFixed(1)}px"`}>${name.lines.map((line, k) => (k ? `<tspan x="${name.x}" dy="${name.lead}">${esc(line)}</tspan>` : esc(line))).join('')}</text>${counts ? `<g class="degree"><rect x="${x - 28}" y="${y - 80}" width="56" height="29" rx="14"/><text x="${x}" y="${y - 60}" text-anchor="middle">${'Ⅱ'.repeat(Math.floor(d[node.id] / 2))}${d[node.id] % 2 ? ' •' : ''} ${d[node.id]}</text></g>` : ''}</g>`;
+    labels += `<g class="node ${current ? 'current' : ''} ${selected ? 'selected' : ''} ${action ? 'actionable' : ''} ${action === 'start' && !run.currentNode ? 'startable' : ''}"${interactive ? ` data-node="${node.id}"` : ''}${a11y}><circle class="node-dot" cx="${x}" cy="${y}" r="22"/><circle class="node-hit" cx="${x}" cy="${y}" r="43" fill="transparent"/><text x="${x}" y="${y + (portrait ? 7 : 6)}" text-anchor="middle" class="node-letter">${node.id}</text><text x="${name.x}" y="${name.y}" text-anchor="${name.anchor}" class="land-name"${name.size === nameSize(geo) ? '' : ` style="font-size:${name.size.toFixed(1)}px"`}>${name.lines.map((line, k) => (k ? `<tspan x="${name.x}" dy="${name.lead}">${esc(line)}</tspan>` : esc(line))).join('')}</text>${node.id === goal ? `<g class="goal-flag" transform="translate(${x},${y})" aria-hidden="true">${GOAL_FLAG}</g>` : ''}${counts ? `<g class="degree"><rect x="${x - 28}" y="${y - 80}" width="56" height="29" rx="14"/><text x="${x}" y="${y - 60}" text-anchor="middle">${'Ⅱ'.repeat(Math.floor(d[node.id] / 2))}${d[node.id] % 2 ? ' •' : ''} ${d[node.id]}</text></g>` : ''}</g>`;
   }
   const shadows = crossingShadows(level, visible, geo, (edge) => {
     const edit = planning && candidateFor(level, edge.id);
@@ -430,13 +507,10 @@ export function citySVG(
     const walked = used.includes(edge.id),
       action = interactive ? bridgeAction(level, graph, run, edge.id) : null,
       hinted = hintIds.includes(edge.id);
-    const color = walked
-      ? '#f2bd71'
-      : edge.material === 'iron'
-        ? '#789297'
-        : edge.material === 'stone'
-          ? '#d4ccb6'
-          : '#b79b74';
+    const planned = planning && edit?.kind === 'add' && !ghost,
+      mark = planning ? bridgeState(level, graph, run, edge.id) : null,
+      color =
+        edge.material === 'iron' ? '#789297' : edge.material === 'stone' ? '#d4ccb6' : '#b79b74';
     const a11y = !interactive
       ? ''
       : ` role="button" tabindex="${action ? 0 : -1}"${action ? '' : ' aria-disabled="true"'} aria-label="${esc(bridgeLabel(level, graph, run, edge, lang, hinted))}"`;
@@ -449,7 +523,7 @@ export function citySVG(
         : '';
     if (!ghost)
       streets += `<path class="street ${walked ? 'walked' : ''} ${removed ? 'removed' : ''}" d="${curve.path}"/>`;
-    bridges += `<g class="bridge ${walked ? 'walked' : ''} ${action === 'walk' ? 'available' : ''} ${action ? 'actionable' : ''} ${ghost ? 'ghost' : ''} ${removed ? 'removed' : ''} ${hinted ? 'hinted' : ''} ${riskId === edge.id ? 'risk' : ''}"${interactive ? ` data-bridge="${edge.id}"` : ''}${a11y}><g class="span" mask="url(#quay-${uid})"><path class="bridge-halo" d="${curve.path}"/><path class="bridge-shadow" d="${curve.path}" transform="translate(3,9)"/>${shadows[edge.id] ?? ''}<path class="bridge-rail" d="${curve.path}"/><path class="bridge-deck" d="${curve.path}" stroke="${color}"/>${bridgeSurface(curve, edge.material)}</g><g class="abutments">${abutments(curve)}</g>${lamps ? `<g class="lamps">${lamps}</g>` : ''}${ghost ? `<text x="${curve.point(0.5).x}" y="${curve.point(0.5).y + 5}" class="slot-label">+</text>` : ''}<path class="bridge-hit" d="${curve.path}" style="stroke-width:${geo.w === 720 ? 88 : 48}"/></g>`;
+    bridges += `<g class="bridge ${walked ? 'walked' : ''} ${action === 'walk' ? 'available' : ''} ${action ? 'actionable' : ''} ${ghost ? 'ghost' : ''} ${removed ? 'removed' : ''} ${planned ? 'planned' : ''} ${hinted ? 'hinted' : ''} ${riskId === edge.id ? 'risk' : ''}"${interactive ? ` data-bridge="${edge.id}"` : ''}${a11y}><g class="span" mask="url(#quay-${uid})"><path class="bridge-halo" d="${curve.path}"/><path class="bridge-shadow" d="${curve.path}" transform="translate(3,9)"/>${shadows[edge.id] ?? ''}<path class="bridge-rail" d="${curve.path}"/><path class="bridge-deck" d="${curve.path}" stroke="${color}"/>${walked ? `<path class="bridge-deck lit" d="${curve.path}" pathLength="1" stroke="#f2bd71"/>` : ''}${bridgeSurface(curve, edge.material)}</g><g class="abutments">${abutments(curve)}</g>${lamps ? `<g class="lamps">${lamps}</g>` : ''}${MARKS[mark] ? `<g class="work-mark ${mark}" transform="translate(${marks[edge.id].x.toFixed(1)},${marks[edge.id].y.toFixed(1)}) scale(${markSize})"><circle r="12"/>${MARKS[mark]}</g>` : ''}<path class="bridge-hit" d="${curve.path}" style="stroke-width:${geo.w === 720 ? 88 : 48}"/></g>`;
   }
   // Static illustrations without a start (the pairing diagram) leave the messenger out.
   const waiting = interactive && !geo.nodes[run.currentNode],
@@ -467,5 +541,5 @@ export function citySVG(
     { w, h } = geo,
     frame = sceneView(level, geo),
     bleed = `x="${-w}" y="${-h}" width="${3 * w}" height="${3 * h}"`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${frame.x} ${frame.y} ${frame.w} ${frame.h}" style="--view-w:${frame.w};--view-h:${frame.h}" class="city-scene atmosphere-${level.chapter} ${portrait ? 'portrait' : ''} ${view === 'graph' ? 'graph-view' : ''} ${planning ? 'blueprint' : ''} ${run.phase === 'complete' ? 'journey-complete' : ''}" aria-label="${interactive ? (lang === 'zh' ? '河港地图，点击相邻桥行走' : 'Harbour map. Click adjacent bridges to walk.') : lang === 'zh' ? '河港路线示意图' : 'Harbour route illustration.'}" role="${interactive ? 'group' : 'img'}"><defs><linearGradient id="water-${uid}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${w * 0.6}" y2="${h}"><stop class="water-a" stop-color="${water[0]}"/><stop class="water-b" offset="1" stop-color="${water[1]}"/></linearGradient><radialGradient id="sky-${uid}" gradientUnits="userSpaceOnUse" cx="${w * 0.15}" cy="${-h * 0.1}" r="${w * 0.9}"><stop stop-color="${sky[0]}" stop-opacity="${sky[1]}"/><stop offset="1" stop-color="${sky[0]}" stop-opacity="0"/></radialGradient><radialGradient id="lamplight-${uid}"><stop stop-color="#ffd27a" stop-opacity=".55"/><stop offset="1" stop-color="#ffd27a" stop-opacity="0"/></radialGradient><pattern id="ripples-${uid}" width="100" height="66" patternUnits="userSpaceOnUse"><path d="M10 22q16 -5 32 0M62 51q10 -4 20 0" stroke="#fff" opacity=".22" fill="none"/></pattern><pattern id="swell-${uid}" width="164" height="106" patternUnits="userSpaceOnUse" patternTransform="translate(37,19)"><path d="M20 30q22 -7 44 0M104 78q14 -5 28 0M66 96q9 -3 18 0" stroke="#fff" stroke-width="1.3" opacity=".14" fill="none"/></pattern><mask id="quay-${uid}" maskUnits="userSpaceOnUse" ${bleed}><rect ${bleed} fill="#fff"/>${quays}</mask><clipPath id="land-${uid}">${land}</clipPath></defs><rect class="water" ${bleed} fill="url(#water-${uid})"/><rect class="water-texture" ${bleed} fill="url(#ripples-${uid})"/><rect class="water-texture" ${bleed} fill="url(#swell-${uid})"/><rect class="sky" ${bleed} fill="url(#sky-${uid})"/><g class="city-world"><g class="reflections" aria-hidden="true">${reflections}</g><g class="terrain">${terrain}</g><g class="streets" clip-path="url(#land-${uid})">${streets}</g><g class="terrain-props">${props}</g><g class="bridges">${bridges}</g><g class="nodes">${labels}</g>${ferry}<g class="traveler${waiting ? ' waiting' : ''}" transform="translate(${pos.x},${pos.y})" aria-hidden="true"><g class="traveler-step${hop}"><ellipse class="traveler-ring" cy="14" rx="27" ry="12"/><g class="traveler-bob"><g transform="translate(0,-5) scale(1.45)"><ellipse cy="17" rx="14" ry="5" fill="#213b49" opacity=".2"/><path d="M-9 12l3 -23h12l5 23Z" fill="#d38a45" stroke="#7a4a22" stroke-width=".8"/><circle cy="-18" r="8" fill="#f2dbb7" stroke="#8a6a4a" stroke-width=".6"/><path d="M-10 -20l4 -8h12l5 8Z" fill="#394e58"/><path d="M9 -4l8 4 -3 12 -8 -3Z" fill="#f7ecd2" stroke="#9b8a6a" stroke-width=".6"/><path d="M-3 12v6M6 12v6" stroke="#435661" stroke-width="4"/></g>${waiting ? FERRY : ''}</g></g></g></g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${frame.x} ${frame.y} ${frame.w} ${frame.h}" style="--view-w:${frame.w};--view-h:${frame.h}" class="city-scene atmosphere-${level.chapter} ${portrait ? 'portrait' : ''} ${view === 'graph' ? 'graph-view' : ''} ${planning ? 'blueprint' : ''} ${run.phase === 'complete' ? 'journey-complete' : ''}" aria-label="${interactive ? (lang === 'zh' ? '河港地图，点击相邻桥行走' : 'Harbour map. Click adjacent bridges to walk.') : lang === 'zh' ? '河港路线示意图' : 'Harbour route illustration.'}" role="${interactive ? 'group' : 'img'}"><defs><linearGradient id="water-${uid}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${w * 0.6}" y2="${h}"><stop class="water-a" stop-color="${water[0]}"/><stop class="water-b" offset="1" stop-color="${water[1]}"/></linearGradient><radialGradient id="sky-${uid}" gradientUnits="userSpaceOnUse" cx="${w * 0.15}" cy="${-h * 0.1}" r="${w * 0.9}"><stop stop-color="${sky[0]}" stop-opacity="${sky[1]}"/><stop offset="1" stop-color="${sky[0]}" stop-opacity="0"/></radialGradient><radialGradient id="lamplight-${uid}"><stop stop-color="#ffd27a" stop-opacity=".55"/><stop offset="1" stop-color="#ffd27a" stop-opacity="0"/></radialGradient><pattern id="ripples-${uid}" width="100" height="66" patternUnits="userSpaceOnUse"><path d="M10 22q16 -5 32 0M62 51q10 -4 20 0" stroke="#fff" opacity=".22" fill="none"/></pattern><pattern id="swell-${uid}" width="164" height="106" patternUnits="userSpaceOnUse" patternTransform="translate(37,19)"><path d="M20 30q22 -7 44 0M104 78q14 -5 28 0M66 96q9 -3 18 0" stroke="#fff" stroke-width="1.3" opacity=".14" fill="none"/></pattern><mask id="quay-${uid}" maskUnits="userSpaceOnUse" ${bleed}><rect ${bleed} fill="#fff"/>${quays}</mask><clipPath id="land-${uid}">${land}</clipPath></defs><rect class="water" ${bleed} fill="url(#water-${uid})"/><rect class="water-texture" ${bleed} fill="url(#ripples-${uid})"/><rect class="water-texture" ${bleed} fill="url(#swell-${uid})"/><rect class="sky" ${bleed} fill="url(#sky-${uid})"/><g class="city-world"><g class="reflections" aria-hidden="true">${reflections}</g><g class="terrain">${terrain}</g><g class="streets" clip-path="url(#land-${uid})">${streets}</g><g class="bridges">${bridges}</g><g class="terrain-props">${props}</g><g class="nodes">${labels}</g>${ferry}<g class="traveler${waiting ? ' waiting' : ''}" transform="translate(${pos.x},${pos.y})" aria-hidden="true"><g class="traveler-step${hop}"><ellipse class="traveler-ring" cy="14" rx="27" ry="12"/><g class="traveler-bob"><g transform="translate(0,-5) scale(1.45)"><ellipse cy="17" rx="14" ry="5" fill="#213b49" opacity=".2"/><path d="M-9 12l3 -23h12l5 23Z" fill="#d38a45" stroke="#7a4a22" stroke-width=".8"/><circle cy="-18" r="8" fill="#f2dbb7" stroke="#8a6a4a" stroke-width=".6"/><path d="M-10 -20l4 -8h12l5 8Z" fill="#394e58"/><path d="M9 -4l8 4 -3 12 -8 -3Z" fill="#f7ecd2" stroke="#9b8a6a" stroke-width=".6"/><path d="M-3 12v6M6 12v6" stroke="#435661" stroke-width="4"/></g>${waiting ? FERRY : ''}</g></g></g></g></svg>`;
 }

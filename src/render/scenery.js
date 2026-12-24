@@ -105,11 +105,25 @@ export const TRAVELER_SILHOUETTE = [
 ];
 // The island's one prop: its landmark, with its base point, scale and drawn box, relative to
 // the island's square. It stands as large as it can while its base keeps clear of the
-// island's own streets, its square and the messenger.
+// island's own streets, its square and the messenger, and its body clear of every deck.
 export const LANDMARK_SCALES = [1.6, 1.45, 1.3, 1.15, 1, 0.85];
+// Half a deck with its rail: a bridge closer than this to a landmark runs behind it.
+const DECK_REACH = 10;
+// The open decks, built or planned, that come near this island, relative to its square.
+function deckPoints(nodeId, geo) {
+  const o = geo.nodes[nodeId];
+  return Object.values(geo.curves).flatMap((curve) =>
+    curve.samples
+      .filter((_, k) => k / 64 >= curve.ends[0].t && k / 64 <= curve.ends[1].t)
+      .map((p) => ({ x: p.x - o.x, y: p.y - o.y }))
+      .filter((p) => Math.abs(p.x) < 130 && p.y > -150 && p.y < 60),
+  );
+}
 export function propSpots(nodeId, i, geo) {
   const streets = streetPoints(nodeId, geo).filter((p) => Math.hypot(p.x, p.y) > 20),
+    decks = deckPoints(nodeId, geo),
     [l, r, t, b] = landmarkBoxes[nodeId] ?? [-12, 12, -40, 0];
+  let best = null;
   for (const scale of LANDMARK_SCALES) {
     let pick = null;
     for (const radius of [0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85])
@@ -126,24 +140,44 @@ export function propSpots(nodeId, i, geo) {
         if (TRAVELER_SILHOUETTE.some((part) => overlaps(box, part, 2))) continue;
         const clear = Math.min(30, ...streets.map((p) => rectGap(p, base)));
         if (clear < STREET_GAP) continue;
-        // Landmarks lean north, behind the square.
-        const score = clear - y * 0.2;
+        // Landmarks lean north, behind the square, and stay off the bridges where they can.
+        const crowd = decks.filter((p) => rectGap(p, box) < DECK_REACH).length,
+          score = clear - y * 0.2 - crowd * 12;
         if (!pick || score > pick.score)
-          pick = { role: 'landmark', x, y, scale, box, base, score, clear };
+          pick = { role: 'landmark', x, y, scale, box, base, score, clear, crowd };
       }
-    if (pick) return [pick];
+    // A smaller landmark beside the bridges reads better than a larger one across them, but
+    // shrinking has to clear most of the crowding to be worth it.
+    if (pick && (!best || pick.crowd < best.crowd / 2)) best = pick;
+    if (best?.crowd === 0) break;
   }
-  return [];
+  return best ? [best] : [];
 }
 const rectGap = (p, r) =>
   Math.hypot(Math.max(r.x0 - p.x, 0, p.x - r.x1), Math.max(r.y0 - p.y, 0, p.y - r.y1));
 const overlaps = (a, b, pad) =>
   a.x0 < b.x1 + pad && b.x0 < a.x1 + pad && a.y0 < b.y1 + pad && b.y0 < a.y1 + pad;
-export function islandProps(nodeId, i, geo, palette) {
-  return propSpots(nodeId, i, geo)
+export function islandProps(nodeId, spots, palette) {
+  return spots
     .map(
       ({ x, y, scale }) =>
         `<g class="landmark" transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(${scale})">${landmarks[nodeId]?.(palette) ?? ''}</g>`,
     )
+    .join('');
+}
+// The quay line south of a point on the island, where the water begins.
+const quayBelow = (x) => 9 + 47 * Math.sqrt(Math.max(0, 1 - (x / 72) ** 2));
+// A completed harbour mirrors each landmark in the water at the foot of its own island. One
+// that would run under a name (`taken`, in scene coordinates) is left out.
+export function islandReflection(nodeId, spots, geo, palette, taken = []) {
+  const o = geo.nodes[nodeId];
+  return spots
+    .map(({ x, y, scale, box }) => {
+      const top = o.y + quayBelow(x) + 1,
+        height = (box.y1 - box.y0) * 0.5,
+        water = { x0: o.x + box.x0, x1: o.x + box.x1, y0: top, y1: top + height };
+      if (taken.some((other) => overlaps(water, other, 2))) return '';
+      return `<g transform="translate(${o.x},${(top + box.y1 * 0.5).toFixed(1)}) scale(1,-.5)"><g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(${scale})">${landmarks[nodeId]?.(palette) ?? ''}</g></g>`;
+    })
     .join('');
 }

@@ -21,6 +21,11 @@ export function bridgeSurface(curve, material = 'wood') {
   let joints = '',
     braces = '',
     rivets = '';
+  // Crossed bracing, the same from either end: one-sided braces read as one-way arrows.
+  if (material === 'iron')
+    for (let i = 0; i < count; i++)
+      for (const side of [-1, 1])
+        braces += `M${at(i / count, side * 6)}L${at((i + 1) / count, side * -6)}`;
   for (let i = 1; i < count; i++) {
     const t = i / count;
     if (material === 'stone') {
@@ -28,14 +33,13 @@ export function bridgeSurface(curve, material = 'wood') {
       joints += `M${at(t, i % 2 ? -6 : 0)}L${at(t, i % 2 ? 0 : 6)}`;
     } else if (material === 'iron') {
       for (const side of [-1, 1]) {
-        braces += `M${at((i - 1) / count, side * 8)}L${at(t, side * 4)}L${at(t, side * 8)}`;
         const [cx, cy] = at(t, side * 8).split(',');
         rivets += `<circle cx="${cx}" cy="${cy}" r="1.5"/>`;
       }
     } else joints += `M${at(t, -6)}L${at(t, 6)}`;
   }
   if (material === 'iron')
-    return `<g class="material-detail" pointer-events="none"><path d="${braces}" fill="none" stroke="#435e65" stroke-width="1.7"/><g fill="#e4e9d9">${rivets}</g></g>`;
+    return `<g class="material-detail" pointer-events="none"><path class="braces" d="${braces}" fill="none" stroke="#4f6b72" stroke-width="1.4"/><g fill="#e4e9d9">${rivets}</g></g>`;
   const seam =
     material === 'stone'
       ? `<path d="${curve.path}" fill="none" stroke="#9b927b" stroke-width="1"/>`

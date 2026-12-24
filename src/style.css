@@ -413,18 +413,69 @@ h1 {
   stroke: #e79748;
   stroke-width: 25;
 }
+/* Blueprint slots are chalk on dark water: bright enough to find, thin enough to read as
+   not yet built. */
 .bridge.ghost .bridge-deck {
-  stroke: #3d8592;
-  stroke-dasharray: 8 7;
-  stroke-width: 3;
+  stroke: #a9e0e2;
+  stroke-dasharray: 9 7;
+  stroke-width: 3.5;
+}
+.bridge.planned .bridge-rail {
+  stroke: #d99d51;
 }
 .bridge.ghost .bridge-rail,
 .bridge.ghost .bridge-shadow,
 .bridge.ghost .material-detail {
   opacity: 0;
 }
-.bridge.removed {
-  opacity: 0.2;
+.bridge.removed .span,
+.bridge.removed .abutments {
+  opacity: 0.22;
+}
+.bridge.walked .braces {
+  stroke: #96683a;
+}
+.work-mark {
+  pointer-events: none;
+}
+.work-mark circle {
+  fill: #f5f1e7;
+  stroke: #6f8a8f;
+  stroke-width: 1.5;
+}
+.work-mark path {
+  fill: none;
+  stroke: #2c5f6b;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.work-mark .solid {
+  fill: #6d6a5c;
+}
+.work-mark.canAdd circle {
+  fill: #1f4456;
+  stroke: #a9e0e2;
+}
+.work-mark.canAdd path {
+  stroke: #d4f3f2;
+}
+.work-mark.plannedAdd circle,
+.work-mark.plannedRemove circle {
+  fill: #f2bd71;
+  stroke: #8a5a1f;
+}
+.work-mark.plannedAdd path,
+.work-mark.plannedRemove path {
+  stroke: #5b3a10;
+}
+.work-mark.protected path {
+  stroke: #6d6a5c;
+  stroke-width: 1.8;
+}
+.bridge.actionable:hover .work-mark circle {
+  stroke: #ffe2a8;
+  stroke-width: 3;
 }
 .node.actionable {
   cursor: pointer;
@@ -481,11 +532,27 @@ h1 {
   fill: #705537;
   font-size: 13px;
 }
-.slot-label {
-  text-anchor: middle;
-  font-size: 24px;
-  fill: #2c7380;
+/* Where this walk has to end. */
+.goal-flag {
   pointer-events: none;
+}
+.flag-pole {
+  stroke: #5a4a33;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.flag-cloth {
+  fill: #c4563f;
+  stroke: #fbf3df;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+.flag-tip {
+  fill: #f2bd71;
+}
+.atmosphere-4 .flag-pole,
+[data-theme='dark'] .city-scene .flag-pole {
+  stroke: #e2d8bd;
 }
 .traveler {
   pointer-events: none;
@@ -591,7 +658,11 @@ h1 {
   opacity: 0.3;
   pointer-events: none;
 }
-/* Landmarks stand up off the paper with a crisp cut-out shadow. */
+/* Landmarks stand up off the paper with a crisp cut-out shadow, in front of any bridge that
+   runs behind them. The bridge underneath keeps the pointer. */
+.terrain-props {
+  pointer-events: none;
+}
 .landmark {
   filter: drop-shadow(2px 2.5px 0 rgb(34 63 81 / 0.22));
 }
@@ -621,7 +692,8 @@ h1 {
 .graph-view .crossing-shadow,
 .graph-view .material-detail,
 .graph-view .abutments,
-.graph-view .lamps {
+.graph-view .lamps,
+.graph-view .reflections {
   opacity: 0;
 }
 /* The lens reads edges node to node, so bridges are no longer cut at the quay. */
@@ -772,6 +844,11 @@ h1 {
 .toolbar-spacer {
   flex: 1;
 }
+.toolbar button.suggested {
+  background: var(--soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
 footer {
   display: flex;
   justify-content: space-between;
@@ -910,6 +987,10 @@ dialog::backdrop {
   padding: 13px;
   font-size: 12px;
   line-height: 1.8;
+}
+.level-card[aria-current] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .level-card strong {
   display: block;
@@ -1167,8 +1248,10 @@ dialog::backdrop {
   .stage {
     height: auto;
     aspect-ratio: 720 / 820;
-    max-height: 70dvh;
-    min-height: 350px;
+    /* What is left between the header and the toolbar with its line of guidance, so a short
+       phone shows the whole harbour. */
+    max-height: calc(100svh - 332px);
+    min-height: 320px;
   }
   .journal {
     position: relative;
@@ -1218,14 +1301,36 @@ dialog::backdrop {
   .route-journal {
     display: none;
   }
+  /* Guidance rides on the sticky toolbar, where it stays in view above the buttons. */
+  .toolbar .feedback {
+    flex: 1 0 100%;
+    padding: 4px 8px 6px;
+  }
   .message {
-    grid-column: 1 / span 2;
     min-height: 0;
     font-size: 12px;
+    line-height: 1.6;
     margin: 0;
-    padding-bottom: 8px;
+    color: var(--ink);
   }
-  #hint-detail,
+  .feedback:has(.hint-card) .message.standing {
+    display: none;
+  }
+  .toolbar .hint-card {
+    margin: 0;
+    padding: 10px 12px;
+    line-height: 1.6;
+  }
+  .toolbar .message:not(.standing) + #hint-detail .hint-card {
+    margin-top: 6px;
+  }
+  .toolbar .hint-card button {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+  }
   #journal-actions,
   #engineering,
   #discovery {
@@ -1241,6 +1346,7 @@ dialog::backdrop {
     margin: 10px -16px 0;
     padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
     gap: 1px;
+    flex-wrap: wrap;
     justify-content: space-around;
   }
   .toolbar button {
@@ -1268,6 +1374,8 @@ dialog::backdrop {
   #complete-banner {
     margin: 0 10px 10px;
     padding: 12px;
+    /* Clear of the sticky toolbar when it is scrolled into view. */
+    scroll-margin-bottom: calc(120px + env(safe-area-inset-bottom));
   }
   #complete-banner strong {
     font-size: 16px;
@@ -1289,6 +1397,21 @@ dialog::backdrop {
     max-width: 55%;
   }
 }
+/* A short phone gives up the subtitle and some header before it gives up any harbour. */
+@media (max-width: 700px) and (max-height: 700px) {
+  .masthead {
+    height: 56px;
+  }
+  .intro {
+    margin: 10px 0;
+  }
+  .intro p:last-child {
+    display: none;
+  }
+  .stage {
+    max-height: calc(100svh - 292px);
+  }
+}
 @media (max-height: 550px) and (min-width: 701px) {
   .masthead {
     height: 58px;
@@ -1297,10 +1420,16 @@ dialog::backdrop {
     display: none;
   }
   .journey-layout {
-    margin-top: 18px;
+    margin-top: 12px;
+  }
+  /* The level, its goal and the view are all named beside the map; the height is worth more
+     to the harbour. */
+  .map-topline,
+  .map-bottomline {
+    display: none;
   }
   .stage {
-    height: max(120px, calc(100dvh - 200px - var(--completion-space, 0px)));
+    height: max(120px, calc(100dvh - 128px - var(--completion-space, 0px)));
   }
   .journal {
     padding: 0;
@@ -1313,11 +1442,7 @@ dialog::backdrop {
     display: none;
   }
   .toolbar {
-    margin: 8px 0;
-  }
-  .map-topline,
-  .map-bottomline {
-    padding: 9px 16px;
+    margin: 6px 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

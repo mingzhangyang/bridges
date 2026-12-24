@@ -8,6 +8,14 @@ export function attachPointer(stage, state, submit, selectNode, choose) {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
     return { x: p.x, y: p.y };
   };
+  // The harbour's water fills the whole stage, past the logical map on every side, so a drag
+  // may swing wide anywhere the player can see and only ends once it leaves the stage.
+  const offstage = (e) => {
+    const box = stage.getBoundingClientRect();
+    return (
+      e.clientX < box.left || e.clientY < box.top || e.clientX > box.right || e.clientY > box.bottom
+    );
+  };
   stage.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !e.isPrimary) return;
     const p = point(e);
@@ -28,7 +36,7 @@ export function attachPointer(stage, state, submit, selectNode, choose) {
     if (!p) return;
     if (distance(p, gesture.start) > 10) gesture.moved = true;
     const { geo, graph, run, locked, walkable } = state();
-    if (p.x < 0 || p.y < 0 || p.x > geo.w || p.y > geo.h) {
+    if (offstage(e)) {
       gesture = null;
       if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
       return;

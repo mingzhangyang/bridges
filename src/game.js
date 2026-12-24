@@ -39,7 +39,7 @@ import { commissionStamp } from './render/stamps.js';
 import { bridgeLabel, bridgeName, placeLabel } from './render/labels.js';
 import { escape } from './render/escape.js';
 import { pairingDiagram } from './render/pairing.js';
-import { motionController } from './render/motion.js';
+import { keepLoopsTurning, motionController } from './render/motion.js';
 import { attachPointer } from './input/pointer.js';
 import { attachKeyboard } from './input/keyboard.js';
 import { audioService } from './audio.js';
@@ -167,8 +167,24 @@ export function startGame() {
     const button = e.target.closest('[data-action]');
     if (button && !button.disabled) dialogAction?.(button.dataset.action, button);
   });
+  // On a phone the journal sits below the fold, behind the sticky toolbar. Guidance, refusals
+  // and hints answer a tap on the map, so there they ride on the toolbar instead.
+  const phone = matchMedia('(max-width:700px)');
+  function placeFeedback() {
+    const feedback = $('feedback');
+    if (phone.matches) $('journey-controls').prepend(feedback);
+    else $('journal-actions').before(feedback);
+  }
+  phone.addEventListener('change', placeFeedback);
+  placeFeedback();
+  // `message` answers the last action; without one the line shows standing guidance, which
+  // gives way to an open hint where the two share the toolbar.
+  function showMessage(text, standing = false) {
+    $('message').textContent = text;
+    $('message').classList.toggle('standing', standing);
+  }
   function renderScene() {
-    geo = geometry(level, matchMedia('(max-width:700px)').matches);
+    geo = geometry(level, phone.matches);
     const focused = document.activeElement?.closest('[data-bridge],[data-node]')?.dataset;
     $('stage').innerHTML = citySVG(level, graph(), run, geo, {
       lang: settings.lang,
@@ -179,6 +195,7 @@ export function startGame() {
       arrivedFrom: arrival,
     });
     arrival = null;
+    keepLoopsTurning($('stage'));
     if (focused?.bridge)
       $('stage').querySelector(`[data-bridge="${focused.bridge}"]`)?.focus({ preventScroll: true });
     if (focused?.node)
@@ -223,14 +240,16 @@ export function startGame() {
     const g = graph();
     $('progress-number').textContent = `${run.walkedEdgeIds.length} / ${g.edges.length}`;
     $('progress-label').textContent = tr('walked');
+    // A plain count, filled from the left: which bridges are lit is the map's to say.
     $('progress-dots').innerHTML = g.edges
-      .map((e) => `<i class="${run.walkedEdgeIds.includes(e.id) ? 'lit' : ''}"></i>`)
+      .map((_, i) => `<i class="${i < run.walkedEdgeIds.length ? 'lit' : ''}"></i>`)
       .join('');
     $('start-fact').textContent =
       `${tr('from')} · ${level.fixedStart ?? run.startNode ?? tr('free')}`;
     $('end-fact').textContent =
       `${tr('to')} · ${level.objective === 'return' ? (run.startNode ?? tr('free')) : (level.fixedEnd ?? tr('free'))}`;
     $('route-history').textContent = run.history.join(' → ') || '—';
+    const left = g.edges.length - run.walkedEdgeIds.length;
     const defaultMessage =
       run.phase === 'planning'
         ? tr('planTip')
@@ -240,10 +259,12 @@ export function startGame() {
             ? tr('stuck')
             : !run.currentNode
               ? tr('start')
-              : level.story
-                ? nm(level.story)
-                : tr('ready');
-    $('message').textContent = message || defaultMessage;
+              : run.walkedEdgeIds.length
+                ? tr(left === 1 ? 'leftOne' : 'left').replace('{n}', left)
+                : level.story
+                  ? nm(level.story)
+                  : tr('ready');
+    showMessage(message || defaultMessage, !message);
     $('undo-button').querySelector('span:last-child').textContent = tr(
       run.phase === 'planning' ? 'planUndo' : 'undo',
     );
@@ -253,6 +274,8 @@ export function startGame() {
         : run.phase === 'discovery' ||
           (level.kind === 'discovery' && run.phase === 'complete') ||
           !run.walkedEdgeIds.length;
+    // With no way on, the way back is the next move.
+    $('undo-button').classList.toggle('suggested', run.phase === 'stuck');
     $('hint-button').querySelector('span:last-child').textContent = tr('hint');
     $('hint-button').disabled = ['planning', 'complete', 'discovery'].includes(run.phase);
     $('restart-button').querySelector('span:last-child').textContent = tr('restart');
@@ -282,7 +305,7 @@ export function startGame() {
     }
     if (run.phase === 'planning') {
       const cost = draftCost(level, run.draftEdits);
-      host.innerHTML = `<small>${tr('budget')} · ${cost} / ${level.budget}</small><p class="dialog-note">${tr('serviceAreas')} · ${level.protectedEdges.length ? `${tr('protectedCount')}: ${level.protectedEdges.length}` : ''}</p><div class="works-list">${level.candidateEdits
+      host.innerHTML = `<small>${tr('budget')} · ${cost} / ${level.budget}</small><p class="dialog-note">${tr('serviceAreas')}${level.protectedEdges.length ? ` · ${tr('protectedCount')}: ${level.protectedEdges.length}` : ''}</p><div class="works-list">${level.candidateEdits
         .filter((edit) => !(edit.kind === 'remove' && isProtected(level, edit.edgeId)))
         .map(
           (edit) =>
@@ -378,11 +401,7 @@ export function startGame() {
           return;
         }
         const drawPairing = () =>
-          pairingDiagram(
-            level,
-            geometry(level, matchMedia('(max-width:700px)').matches),
-            settings.lang,
-          );
+          pairingDiagram(level, geometry(level, phone.matches), settings.lang);
         showDialog(
           tr('discover'),
           `<div id="pairing-lesson">${drawPairing()}</div><p class="help-copy">${tr('explainText')}</p><div class="export-buttons"><button data-action="replay-pairing">${tr('pairAgain')}</button><button class="primary" data-action="understand">${tr('understand')}</button></div>`,
@@ -427,9 +446,13 @@ export function startGame() {
         );
     }
     if (hintResult.kind === 'choicesSafe') text = tr('hintChoicesSafe');
-    if (hintResult.kind === 'next') text = tr('hintNext') + (hintResult.edge ?? '—');
+    if (hintResult.kind === 'next') {
+      const edge = graph().edges.find((e) => e.id === hintResult.edge);
+      text = tr('hintNext') + (edge ? bridgeName(level, edge, settings.lang) : '—');
+    }
     if (hintResult.kind === 'start') text = tr('hintStart');
-    if (hintResult.kind === 'rewind') text = tr('hintRewind') + hintResult.node;
+    if (hintResult.kind === 'rewind')
+      text = tr('hintRewind') + placeLabel(level, hintResult.node, settings.lang);
     host.innerHTML = `<div class="hint-card">${escape(text)}${hintResult.steps ? `<button id="rewind-hint">${tr('rewind')} · ${hintResult.steps}</button>` : ''}</div>`;
     if ($('rewind-hint'))
       $('rewind-hint').onclick = () => {
@@ -476,6 +499,8 @@ export function startGame() {
       ].join(' · ');
     banner.innerHTML = `${commissionStamp(level.id)}<div class="completion-copy"><strong>${escape(headline)}</strong><small>${escape(caption)}</small></div><button class="primary" id="next-level">${tr('next')} →</button>`;
     $('next-level').onclick = () => {
+      // Reaching this button may have scrolled a phone; a new harbour starts from its top.
+      if (phone.matches) scrollTo(0, 0);
       if (dailyMode()) {
         openAtlas();
         return;
@@ -500,6 +525,7 @@ export function startGame() {
       else {
         message = tr(isProtected(level, id) ? 'protected' : 'notEditable');
         render();
+        motion.refuse($('stage').querySelector(`[data-bridge="${id}"]`));
       }
       return;
     }
@@ -515,7 +541,8 @@ export function startGame() {
       result = move(g, run, id);
     if (result.error) {
       message = tr(result.error);
-      $('message').textContent = message;
+      showMessage(message);
+      motion.refuse($('stage').querySelector(`[data-bridge="${id}"]`));
       return;
     }
     // Hints escalate while the player is stuck; any progress starts them over.
@@ -547,8 +574,13 @@ export function startGame() {
       geo.curves[id],
       geo.nodes[from],
       geo.nodes[run.currentNode],
+      $('stage').querySelector(`[data-bridge="${id}"]`),
     );
-    if (run.phase === 'complete') motion.celebrate($('stage'));
+    if (run.phase === 'complete') {
+      motion.celebrate($('stage'), run.walkedEdgeIds);
+      // On a small phone the banner opens under the toolbar; bring the way on into view.
+      if (phone.matches) $('complete-banner').scrollIntoView({ block: 'nearest' });
+    }
   }
   function selectNode(id) {
     if (document.hidden || motion.busy || $('dialog').open) return;
@@ -626,6 +658,13 @@ export function startGame() {
     save();
     render();
   };
+  // Undo is the most used command on a desktop, and this is where hands expect it.
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if ($('dialog').open || $('undo-button').disabled) return;
+    e.preventDefault();
+    $('undo-button').click();
+  });
   $('restart-button').onclick = () => {
     sound.suspend();
     motion.cancel();
@@ -673,6 +712,7 @@ export function startGame() {
     hintResult = hint(graph(), run, run.hintTier);
     highlight = hintResult.ids ?? (hintResult.edge ? [hintResult.edge] : []);
     if (run.hintTier === 2) counts = true;
+    message = '';
     save();
     render();
   };
@@ -718,7 +758,7 @@ export function startGame() {
   function levelCard(l, disabled = false) {
     const completion = snapshot.completions[l.id] ?? snapshot.discoveries[l.id];
     const done = completion?.independent || completion?.assisted;
-    return `<button class="level-card ${l.id.startsWith('EC') ? 'commission-card' : ''}" data-action="level:${l.id}" ${disabled ? 'disabled' : ''}>${commissionStamp(l.id)}<strong>${l.id.slice(2)}${done ? ' · ✓' : ''}</strong>${escape(nm(l.title))}<small>${done ? `<br>${completion.independent ? tr('independent') : tr('assisted')}` : ''}${snapshot.runs[l.id]?.walkedEdgeIds?.length && !done ? `<br>${tr('resume')}` : ''}</small></button>`;
+    return `<button class="level-card ${l.id.startsWith('EC') ? 'commission-card' : ''}" data-action="level:${l.id}" ${l.id === level.id && !daily ? 'aria-current="true"' : ''} ${disabled ? 'disabled' : ''}>${commissionStamp(l.id)}<strong>${l.id.slice(2)}${done ? ' · ✓' : ''}</strong>${escape(nm(l.title))}<small>${done ? `<br>${completion.independent ? tr('independent') : tr('assisted')}` : ''}${snapshot.runs[l.id]?.walkedEdgeIds?.length && !done ? `<br>${tr('resume')}` : ''}</small></button>`;
   }
   function openAtlas(tab = 'main') {
     motion.cancel();
@@ -776,6 +816,8 @@ export function startGame() {
       }
       if (kind === 'postcard') openPostcard(id);
     });
+    // Open at the harbour being played, not always at the first chapter.
+    $('dialog-content').querySelector('[aria-current]')?.scrollIntoView({ block: 'center' });
   }
   $('map-button').onclick = () => openAtlas();
   function openDaily() {
@@ -974,7 +1016,7 @@ export function startGame() {
     sound.suspend();
     save();
   });
-  matchMedia('(max-width:700px)').addEventListener('change', () => {
+  phone.addEventListener('change', () => {
     motion.cancel();
     cancelPointer();
     renderScene();

@@ -1,5 +1,5 @@
 import { t, name } from '../i18n.js';
-import { bridgeState } from '../model/interaction.js';
+import { bridgeState, goalNode } from '../model/interaction.js';
 // Islands are drawn with their letter and named in the journal, so every accessible or
 // written reference uses both.
 export function placeLabel(level, id, lang) {
@@ -23,6 +23,7 @@ export function nodeLabel(level, run, id, lang, count = null) {
   return [
     placeLabel(level, id, lang),
     ...(id === run.currentNode ? [t(lang, 'hereNow')] : []),
+    ...(id === goalNode(level, run) ? [t(lang, 'goalHere')] : []),
     ...(count === null ? [] : [`${count} ${t(lang, 'bridgeCount')}`]),
   ].join(t(lang, 'stateSep'));
 }

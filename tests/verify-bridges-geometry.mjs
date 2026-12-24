@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { allLevels } from '../src/content/levels.js';
 import { geometry } from '../src/render/geometry.js';
 import { beginTrace, advanceTrace } from '../src/input/bridge-trace.js';
-import { ferryBerth, FERRY_BOX, NAME_STEPS, nameSize, placeNames } from '../src/render/city.js';
+import {
+  ferryBerth,
+  FERRY_BOX,
+  markSpots,
+  NAME_STEPS,
+  nameSize,
+  placeNames,
+} from '../src/render/city.js';
+import { bridgeSurface } from '../src/render/materials.js';
 import { propSpots, TRAVELER_SILHOUETTE } from '../src/render/scenery.js';
 
 for (const portrait of [false, true]) {
@@ -270,4 +278,82 @@ test('A name keeps its full size unless its corner is crowded, and never shrinks
     }
   // Today 38 of 1856; a regression in placement shows up as many more.
   assert.ok(stepped / total < 0.03, `${stepped} of ${total} names stepped down`);
+});
+test('Landmarks stand beside the bridges, not across them', () => {
+  let crossed = 0;
+  for (const level of allLevels)
+    for (const portrait of [false, true]) {
+      const geo = geometry(level, portrait);
+      for (const [i, node] of level.nodes.entries()) {
+        const o = geo.nodes[node.id],
+          [{ box }] = propSpots(node.id, i, geo),
+          // Densely along every open deck, 14 px wide.
+          hit = Object.values(geo.curves).some((curve) => {
+            const [from, to] = curve.ends;
+            for (let k = 0; k <= 400; k++) {
+              const p = curve.point(from.t + ((to.t - from.t) * k) / 400),
+                x = p.x - o.x,
+                y = p.y - o.y;
+              if (
+                Math.hypot(
+                  Math.max(box.x0 - x, 0, x - box.x1),
+                  Math.max(box.y0 - y, 0, y - box.y1),
+                ) < 7
+              )
+                return true;
+            }
+            return false;
+          });
+        if (hit) crossed++;
+      }
+    }
+  // Today 7 of 464, on islands ringed by bridges; it was 81 before decks were considered.
+  assert.ok(crossed <= 12, `${crossed} landmarks cross a bridge deck`);
+});
+test('Blueprint marks never touch each other, so crossing slots stay separate choices', () => {
+  for (const level of allLevels.filter((l) => l.kind === 'repair'))
+    for (const portrait of [false, true]) {
+      const geo = geometry(level, portrait),
+        edges = [
+          ...level.edges,
+          ...level.candidateEdits.filter((e) => e.kind === 'add').map((e) => e.edge),
+        ],
+        size = portrait ? 1.45 : 1.1,
+        spots = Object.entries(markSpots(geo, edges, size));
+      assert.equal(spots.length, edges.length);
+      for (const [i, [id, a]] of spots.entries())
+        for (const [other, b] of spots.slice(i + 1))
+          assert.ok(
+            Math.hypot(a.x - b.x, a.y - b.y) >= 24 * size,
+            `${level.id} ${portrait ? 'portrait' : 'landscape'}: ${id} touches ${other}`,
+          );
+    }
+});
+test('Iron bracing looks the same from both ends, so no bridge reads as one-way', () => {
+  // A straight bridge along x: mirroring it end to end must give back the same braces.
+  const at = (t) => ({ x: 400 * t, y: 0 }),
+    curve = {
+      a: at(0),
+      b: at(1),
+      c: at(0.5),
+      point: at,
+      samples: Array.from({ length: 65 }, (_, i) => at(i / 64)),
+      ends: [{ t: 0.1 }, { t: 0.9 }],
+    },
+    d = bridgeSurface(curve, 'iron').match(/class="braces" d="([^"]+)"/)[1],
+    strokes = d
+      .split('M')
+      .slice(1)
+      .map((s) => s.split('L').map((p) => p.split(',').map(Number))),
+    key = (flip) =>
+      strokes
+        .map((s) =>
+          s
+            .map(([x, y]) => `${(flip ? 400 - x : x).toFixed(0)},${(y + 0).toFixed(0)}`)
+            .sort()
+            .join(' '),
+        )
+        .sort();
+  assert.ok(strokes.length > 4);
+  assert.deepEqual(key(true), key(false));
 });
