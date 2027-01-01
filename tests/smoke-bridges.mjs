@@ -884,23 +884,22 @@ try {
       // Where things are, so a failure on a remote machine explains itself.
       const placed = (page, selector) =>
         page.evaluate((selector) => {
-          const box = (el) => {
-              const r = el.getBoundingClientRect();
-              return [r.left, r.top, r.right, r.bottom].map(Math.round);
-            },
-            el = document.querySelector(selector),
-            [left, top, right, bottom] = box(el),
-            over = (y) => {
-              const hit = document.elementFromPoint((left + right) / 2, y);
-              return hit && `${hit.localName}#${hit.id}.${hit.getAttribute('class') ?? ''}`;
-            };
+          const box = (selector) => {
+            const r = document.querySelector(selector).getBoundingClientRect();
+            return [r.left, r.top, r.right, r.bottom].map(Math.round);
+          };
+          const [left, top, right, bottom] = box(selector);
+          const over = (y) => {
+            const hit = document.elementFromPoint((left + right) / 2, y);
+            return hit && (hit.id || hit.getAttribute('class') || hit.localName);
+          };
           return {
-            box: box(el),
+            button: [left, top, right, bottom],
             over: [over(top + 2), over(bottom - 2)],
-            toolbar: box(document.querySelector('.toolbar')),
-            banner: box(document.querySelector('#complete-banner')),
-            stage: box(document.querySelector('#stage')),
-            scroll: [scrollY, document.documentElement.scrollHeight, innerWidth, innerHeight],
+            toolbar: box('.toolbar'),
+            banner: box('#complete-banner'),
+            stage: box('#stage'),
+            page: [scrollY, document.documentElement.scrollHeight, innerWidth, innerHeight],
           };
         }, selector);
       // A saved language outranks the address, so each language plays in its own session.
