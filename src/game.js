@@ -578,8 +578,14 @@ export function startGame() {
     );
     if (run.phase === 'complete') {
       motion.celebrate($('stage'), run.walkedEdgeIds);
-      // On a small phone the banner opens under the toolbar; bring the way on into view.
-      if (phone.matches) $('complete-banner').scrollIntoView({ block: 'nearest' });
+      // On a small phone the banner opens under the toolbar; bring the way on into view. Measured
+      // here because browsers disagree on scrollIntoView margins inside the clipped map panel.
+      if (phone.matches) {
+        const hidden =
+          $('complete-banner').getBoundingClientRect().bottom -
+          $('journey-controls').getBoundingClientRect().top;
+        if (hidden > 0) scrollBy(0, hidden + 16);
+      }
     }
   }
   function selectNode(id) {

@@ -884,6 +884,27 @@ try {
             })
           );
         }, selector);
+      // Where things are, so a failure on a remote machine explains itself.
+      const placed = (page, selector) =>
+        page.evaluate((selector) => {
+          const box = (selector) => {
+            const r = document.querySelector(selector).getBoundingClientRect();
+            return [r.left, r.top, r.right, r.bottom].map(Math.round);
+          };
+          const [left, top, right, bottom] = box(selector);
+          const over = (y) => {
+            const hit = document.elementFromPoint((left + right) / 2, y);
+            return hit && (hit.id || hit.getAttribute('class') || hit.localName);
+          };
+          return {
+            button: [left, top, right, bottom],
+            over: [over(top + 2), over(bottom - 2)],
+            toolbar: box('.toolbar'),
+            banner: box('#complete-banner'),
+            stage: box('#stage'),
+            page: [scrollY, document.documentElement.scrollHeight, innerWidth, innerHeight],
+          };
+        }, selector);
       // A saved language outranks the address, so each language plays in its own session.
       for (const lang of ['zh', 'en']) {
         const { page, context } = await pageFor({ mobile: true });
@@ -916,7 +937,10 @@ try {
           await keyBridge(page, 'b2');
           assert.ok(await inView(page, '#message'), `${where}: refusal beside a hint`);
           for (const id of ['b1', 'b2', 'b3']) await keyBridge(page, id);
-          assert.ok(await inView(page, '#next-level'), `${where}: next harbour`);
+          assert.ok(
+            await inView(page, '#next-level'),
+            `${where}: next harbour ${JSON.stringify(await placed(page, '#next-level'))}`,
+          );
         }
         // Rotating to a wide layout hands the guidance back to the journal, and returns it.
         await page.setViewportSize({ width: 844, height: 390 });

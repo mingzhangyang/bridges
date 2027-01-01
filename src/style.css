@@ -1374,8 +1374,6 @@ dialog::backdrop {
   #complete-banner {
     margin: 0 10px 10px;
     padding: 12px;
-    /* Clear of the sticky toolbar when it is scrolled into view. */
-    scroll-margin-bottom: calc(120px + env(safe-area-inset-bottom));
   }
   #complete-banner strong {
     font-size: 16px;
